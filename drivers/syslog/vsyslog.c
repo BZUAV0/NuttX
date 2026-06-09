@@ -189,11 +189,12 @@ int nx_vsyslog(int priority, FAR const IPTR char *fmt, FAR va_list *ap)
         ret += lib_sprintf(&stream.public, "\e[1m");
         break;
 
-      case LOG_INFO:    /* Normal */
+      case LOG_INFO:    /* Dim */
+        ret += lib_sprintf(&stream.public, "\e[2m");
         break;
 
-      case LOG_DEBUG:   /* Dim */
-        ret += lib_sprintf(&stream.public, "\e[2m");
+      case LOG_DEBUG:   /* Sayram blue */
+        ret += lib_sprintf(&stream.public, "\e[36m");
         break;
     }
 #endif

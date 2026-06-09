@@ -45,6 +45,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <errno.h>
 #include <debug.h>
 #include <assert.h>
@@ -147,6 +148,14 @@ struct ramtron_dev_s
   uint32_t npages;
   uint32_t speed;                          /* Overridable via ioctl */
   FAR const struct ramtron_parts_s *part;  /* Part instance */
+
+  /* MATRIXHAWK 工厂测试:保存最近一次 RDID 读到的原始字节,供
+   * MTDIOC_RAMTRON_RDID 读取以鉴别真伪(真 Cypress/Infineon mf=0xc2)。
+   * Raw RDID bytes from the last probe, exposed via MTDIOC_RAMTRON_RDID. */
+  uint8_t rdid_manufacturer;
+  uint8_t rdid_memory;
+  uint8_t rdid_id1;
+  uint8_t rdid_id2;
 };
 
 /****************************************************************************
@@ -503,6 +512,15 @@ static inline int ramtron_readid(struct ramtron_dev_s *priv)
   SPI_SELECT(priv->dev, SPIDEV_FLASH(0), false);
   ramtron_unlock(priv->dev);
 
+  /* MATRIXHAWK 工厂测试:无论下面型号匹配成功与否,都先保存原始 RDID 字节。
+   * 假 FRAM 可能 RDID 乱来导致匹配失败,但仍需暴露原始字节供诊断真伪。
+   * Save raw RDID bytes regardless of whether the part table match succeeds —
+   * a fake FRAM may fail the match but its raw bytes still expose the truth. */
+  priv->rdid_manufacturer = (uint8_t)manufacturer;
+  priv->rdid_memory       = (uint8_t)memory;
+  priv->rdid_id1          = (uint8_t)capacity;
+  priv->rdid_id2          = (uint8_t)part;
+
   /* Select part from the part list */
 
   for (priv->part = g_ramtron_parts;
@@ -520,6 +538,11 @@ static inline int ramtron_readid(struct ramtron_dev_s *priv)
             priv->part->name, priv->part->size, manufacturer, memory,
             capacity, part);
 
+      syslog(LOG_WARNING, "MATRIXHAWK RAMTRON: %s of size %" PRIu32 " bytes (mf:%02" PRIx16 " mem:%02"
+              PRIx16 " cap:%02" PRIx16 " part:%02" PRIx16 ")\n",
+              priv->part->name, priv->part->size, manufacturer, memory,
+              capacity, part);
+
       priv->sectorshift = RAMTRON_EMULATE_SECTOR_SHIFT;
       priv->nsectors    = priv->part->size /
                           (1 << RAMTRON_EMULATE_SECTOR_SHIFT);
@@ -531,6 +554,7 @@ static inline int ramtron_readid(struct ramtron_dev_s *priv)
     }
 
   finfo("RAMTRON device not found\n");
+  syslog(LOG_DEBUG, "RAMTRON: Device not found\n");
   return -ENODEV;
 }
 
@@ -893,6 +917,51 @@ static int ramtron_ioctl(FAR struct mtd_dev_s *dev,
         }
         break;
 #endif
+
+      case MTDIOC_RAMTRON_RDID:
+        {
+          /* MATRIXHAWK 工厂测试:重读 RDID,实时确认芯片在位 + 鉴别真伪。
+           * 重读刷新 priv->rdid_* 与 priv->part;型号识别失败也返回原始字节
+           * (假 FRAM 可能匹配失败,但 manufacturer 字节仍能揭穿)。
+           * Re-read RDID live: confirm chip presence and authenticate. */
+          FAR struct ramtron_rdid_s *rid =
+              (FAR struct ramtron_rdid_s *)((uintptr_t)arg);
+          if (rid == NULL)
+            {
+              ret = -EINVAL;
+              break;
+            }
+
+          (void)ramtron_readid(priv);  /* 刷新 priv->rdid_* 与 priv->part */
+
+          rid->manufacturer = priv->rdid_manufacturer;
+          rid->memory       = priv->rdid_memory;
+          rid->id1          = priv->rdid_id1;
+          rid->id2          = priv->rdid_id2;
+          /* 真 Cypress/Ramtron/Infineon 的 JEDEC 厂商码 = 0xC2。其 RDID 前导是
+           * 多个 0x7F continuation code(本驱动循环读 6 次只取到末个 0x7F),真正
+           * 的 0xC2 落在紧随其后的 memory 字节。故 0xC2 出现在 manufacturer 或
+           * memory 任一字节都判为真品(实测 FM25V02A: mf=0x7f, mem=0xc2)。
+           * Genuine Cypress/Ramtron JEDEC code is 0xC2; due to 0x7F continuation
+           * prefix it can land in the manufacturer or memory byte. */
+          rid->genuine      = (priv->rdid_manufacturer == 0xc2 ||
+                               priv->rdid_memory == 0xc2);
+
+          if (priv->part != NULL && priv->part->name != NULL)
+            {
+              strncpy(rid->name, priv->part->name, sizeof(rid->name) - 1);
+              rid->name[sizeof(rid->name) - 1] = '\0';
+              rid->size = priv->part->size;
+            }
+          else
+            {
+              rid->name[0] = '\0';   /* 型号未识别(疑似假货 / 未知器件)*/
+              rid->size = 0;
+            }
+
+          ret = OK;  /* ioctl 成功;型号/真伪看返回字段 */
+        }
+        break;
 
       default:
         ret = -ENOTTY; /* Bad command */

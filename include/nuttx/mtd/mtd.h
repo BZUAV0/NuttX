@@ -74,6 +74,14 @@
 #define MTDIOC_ERASESTATE _MTDIOC(0x000a) /* IN:  Pointer to uint8_t
                                            * OUT: Byte value that represents the
                                            *      erased state of the MTD cell */
+#define MTDIOC_RAMTRON_RDID _MTDIOC(0x0020) /* OUT: Pointer to write-able struct
+                                             *      ramtron_rdid_s.
+                                             * MATRIXHAWK 工厂测试:重读 FRAM RDID
+                                             * 鉴别真伪(真 Cypress/Infineon mf=0xc2)。
+                                             * ramtron 驱动专有,其它 MTD 返回 -ENOTTY。
+                                             * MATRIXHAWK factory test: re-read FRAM
+                                             * RDID to authenticate (genuine Cypress/
+                                             * Infineon has manufacturer byte 0xc2). */
 
 /* Macros to hide implementation */
 
@@ -131,6 +139,22 @@ struct mtd_byte_write_s
   uint32_t offset;        /* Offset within the device to write to */
   uint16_t count;         /* Number of bytes to write */
   const uint8_t *buffer;  /* Pointer to the data to write */
+};
+
+/* MATRIXHAWK 工厂测试:RAMTRON/FRAM 的 RDID 识别信息(MTDIOC_RAMTRON_RDID 返回)。
+ * 用于鉴别真伪 —— 真 Cypress/Infineon FRAM 的 manufacturer 末字节为 0xc2。
+ * MATRIXHAWK factory test: RAMTRON/FRAM RDID info returned by MTDIOC_RAMTRON_RDID.
+ */
+
+struct ramtron_rdid_s
+{
+  char     name[16];      /* 型号字符串,如 "FM25V02" / part name */
+  uint32_t size;          /* 容量(字节)/ size in bytes */
+  uint8_t  manufacturer;  /* 厂商 ID 末字节;真 Cypress/Infineon=0xc2,Fujitsu=0x04 */
+  uint8_t  memory;        /* density / memory type code */
+  uint8_t  id1;           /* capacity id1(用于匹配型号表)*/
+  uint8_t  id2;           /* part id2 */
+  bool     genuine;       /* true = manufacturer==0xc2(真 Cypress/Infineon FRAM) */
 };
 
 /* This structure defines the interface to a simple memory technology device.
